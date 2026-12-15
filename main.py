@@ -19,8 +19,7 @@ import tempfile
 import sys
 import webbrowser
 import urllib.request
-import urllib.error
-import socket
+import zipfile
 
 CONFIG_PATH = (
     Path(sys.executable).resolve().parent
@@ -1096,6 +1095,73 @@ def edge(raws, timeout=15):
         return False
 
 
+def zipfile_install(zip_file, mods_dir):
+    try:
+        with zipfile.ZipFile(zip_file, "r") as zipf:
+
+            infos = zipf.infolist()
+            mod_dirs = set()
+            extracted_files = []
+
+            # 查找包含 DLL 或 MODCOMPONENT 的文件夹
+            for info in infos:
+
+                if info.is_dir():
+                    continue
+
+                file_name = info.filename.replace("\\", "/")
+                lower_name = file_name.lower()
+
+                if lower_name.endswith((".dll", ".modcomponent")):
+                    mod_dir = os.path.dirname(file_name).replace("\\", "/")
+                    mod_dirs.add(mod_dir)
+
+            if not mod_dirs:
+                print(f"没有找到可解压内容: {zip_file}")
+                return False, None
+
+            os.makedirs(mods_dir, exist_ok=True)
+
+            # 解压符合条件的文件夹
+            for mod_dir in mod_dirs:
+
+                for info in infos:
+
+                    name = info.filename.replace("\\", "/")
+
+                    if mod_dir:
+                        if not (name == mod_dir or name.startswith(mod_dir + "/")):
+                            continue
+
+                        relative_path = name[len(mod_dir) :].lstrip("/")
+                    else:
+                        relative_path = name
+
+                    if not relative_path:
+                        continue
+
+                    # 路径安全检查
+                    if os.path.isabs(relative_path) or ".." in relative_path.split("/"):
+                        continue
+
+                    target_path = os.path.join(mods_dir, *relative_path.split("/"))
+
+                    if info.is_dir():
+                        os.makedirs(target_path, exist_ok=True)
+                    else:
+                        os.makedirs(os.path.dirname(target_path), exist_ok=True)
+
+                        with zipf.open(info) as src:
+                            with open(target_path, "wb") as dst:
+                                dst.write(src.read())
+
+                        extracted_files.append(relative_path)
+        return True, [os.path.basename(file) for file in extracted_files]
+    except Exception as e:
+        print(f"解压失败：{e}")
+        return False, None
+
+
 # ======================================================
 # 外部业务回调示例
 # ======================================================
@@ -1305,20 +1371,44 @@ def install_mods_worker():
                             raise RuntimeError("下载函数未返回有效结果")
 
                         # 自动安装支持的文件格式
-                        if suffix in (".dll", ".modcomponent", ".json", ".txt"):
-                            result = move_file(
-                                str(download_path),
-                                str(mods_dir),
-                            )
-
-                            if result is True:
+                        if suffix in (".dll", ".modcomponent", ".json", ".txt", ".zip"):
+                            # zipfile_install
+                            if suffix == ".zip":
                                 launcher.add_log(
-                                    f"[{index}] - 安装完成: " f"{mods_dir / file_name}",
-                                    "SUCCESS",
+                                    f"[{index}] - 压缩包: " f"{file_name}",
+                                    "INFO",
                                 )
-                            else:
-                                raise RuntimeError(f"文件移动失败: {result}")
+                                success, zip_files = zipfile_install(
+                                    str(download_path),
+                                    str(mods_dir),
+                                )
 
+                                if success is True:
+                                    for zip_file in zip_files:
+                                        launcher.add_log(
+                                            f"[{index}] - 解压文件: {zip_file}",
+                                            "INFO",
+                                        )
+                                    launcher.add_log(
+                                        f"[{index}] - 安装完成: " f"{file_name}",
+                                        "SUCCESS",
+                                    )
+                                else:
+                                    raise RuntimeError(f"自动安装失败: {file_name}")
+
+                            else:
+                                result = move_file(
+                                    str(download_path),
+                                    str(mods_dir),
+                                )
+
+                                if result is True:
+                                    launcher.add_log(
+                                        f"[{index}] - 安装完成: " f"{file_name}",
+                                        "SUCCESS",
+                                    )
+                                else:
+                                    raise RuntimeError(f"文件移动失败: {result}")
                         else:
                             # 不支持自动安装的文件
                             skipped_files.append(str(download_path))
@@ -1338,7 +1428,7 @@ def install_mods_worker():
                             "ERROR",
                         )
 
-                # 统计模组状态：完整成功、部分完成（需手动安装）、失败
+                # 统计模组状态：完整成功、部分完成、失败
                 if mod_failed:
                     failed_mods.append(model_name)
                 elif mod_has_manual_files:
@@ -1385,7 +1475,7 @@ def install_mods_worker():
         launcher.add_log(
             f"安装统计: 共 {len(predetermined)} 个模组，"
             f"完整成功 {len(completed_mods)} 个，"
-            f"部分完成（需手动安装） {len(partially_installed_mods)} 个，"
+            f"部分完成 {len(partially_installed_mods)} 个，"
             f"失败 {len(failed_mods)} 个",
             "INFO",
         )
@@ -1542,7 +1632,6 @@ def _install_melonloader_worker(target_game_path):
         raise RuntimeError("MelonLoader 下载文件不存在")
 
     launcher.add_log(f"下载完成：{response}", "INFO")
-    import zipfile
 
     launcher.add_log(f"正在解压到：{target_game_path}", "INFO")
     with zipfile.ZipFile(response, "r") as zf:
