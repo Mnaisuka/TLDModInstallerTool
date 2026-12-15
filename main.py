@@ -1790,7 +1790,8 @@ if __name__ == "__main__":
     )
 
     launcher.add_tool(
-        "关于作者", lambda: messagebox.showinfo("作者：Mnaisuka", f"当前版本：{version}")
+        "关于作者",
+        lambda: messagebox.showinfo("作者：Mnaisuka", f"当前版本：{version}"),
     )
 
     def load_predetermined_config():
