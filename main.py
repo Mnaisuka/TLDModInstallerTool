@@ -1784,7 +1784,7 @@ if __name__ == "__main__":
             launcher.add_log(f"更新汉化失败: {e}", "ERROR")
 
     launcher.add_tool(
-        "更新汉化",
+        "检查汉化",
         update_i10ns,
         tooltip="检查汉化模组提供的配置文件，未汉化内容将使用EdgeAPI进行机翻",
     )
