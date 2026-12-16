@@ -3,6 +3,7 @@
     "download_url": "",
     "update_log": "",
     "game_info": {
-        "version": "2.61"
+        "version": "2.61",
+        "mode": "offline"
     }
 }
