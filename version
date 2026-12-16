@@ -1,5 +1,8 @@
 {
     "version": "R2026-12-16-Alpha",
     "download_url": "",
-    "update_log": ""
+    "update_log": "",
+    "game_info": {
+        "version": "2.61"
+    }
 }
