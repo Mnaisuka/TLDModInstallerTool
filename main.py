@@ -1,11 +1,11 @@
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-
 from datetime import datetime
 from typing import Callable, Optional
-from pathlib import PurePosixPath, Path
+from pathlib import PurePosixPath, PureWindowsPath, Path
 from urllib.parse import unquote, urlparse
 from queue import Queue, Empty
+from datetime import date
 import os
 import re
 import time
@@ -331,13 +331,13 @@ class GameLauncher:
         tool_header.grid(row=0, column=0, sticky="ew", pady=(0, 4))
         tool_header.grid_columnconfigure(0, weight=1)
 
-        tk.Label(
+        """ tk.Label(
             tool_header,
             text="快捷工具",
             font=("微软雅黑", 9, "bold"),
             bg="#E8EAED",
             fg="#333333",
-        ).grid(row=0, column=0, sticky="w")
+        ).grid(row=0, column=0, sticky="w") """  # 避免占用空间
         """ tk.Label(
             tool_header,
             text="点击使用",
@@ -415,7 +415,11 @@ class GameLauncher:
                 encoding="utf-8",
             )
         except (OSError, TypeError, ValueError) as exc:
-            self.add_log(f"保存游戏路径配置失败：{exc}", "WARNING")
+            self.add_log(
+                f"保存游戏路径配置失败：{exc}",
+                level="WARNING",
+                module="配置",
+            )
 
     def load_saved_game_path(self):
         """优先读取配置路径；配置损坏或目标无效时回退自动检测。"""
@@ -427,7 +431,11 @@ class GameLauncher:
             path = str(Path(path).expanduser()) if path else ""
             return path if path and (Path(path) / "tld.exe").is_file() else ""
         except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
-            self.add_log(f"读取 config.json 失败，将尝试自动检测：{exc}", "WARNING")
+            self.add_log(
+                f"读取配置文件失败，将尝试自动检测游戏路径：{exc}",
+                level="WARNING",
+                module="配置",
+            )
             return ""
 
     def get_game_path(self):
@@ -444,29 +452,27 @@ class GameLauncher:
     # 日志功能
     # ==================================================
 
-    def add_log(self, message, level="INFO"):
+    def add_log(self, message, level="INFO", module="系统"):
         """
         添加彩色日志
 
         message: 日志内容
         level: INFO/SUCCESS/WARNING/ERROR/DEBUG
+        module: 日志所属模块
         """
         if threading.get_ident() != self._ui_thread_id:
-            self.post_ui(self.add_log, message, level)
+            self.post_ui(self.add_log, message, level, module)
             return
 
-        # 统一日志等级
-        level = str(level).upper()
+        # 统一日志等级和模块名称
+        level = str(level).strip().upper()
 
-        # 未知等级使用 INFO
         if level not in self.LOG_COLORS:
             level = "INFO"
 
-        # 获取当前时间
+        module = str(module).strip() or "系统"
         timestamp = datetime.now().strftime("%H:%M:%S")
-
-        # 拼接日志内容
-        log_message = f"[{timestamp}] [{level}] {message}\n"
+        log_message = f"[{timestamp}] [{module}] {message}\n"
 
         # 写入日志
         self.log_text.configure(state="normal")
@@ -664,16 +670,18 @@ class GameLauncher:
     def toggle_tool_panel(self):
         """展开或收起快捷工具面板。"""
 
-        self.tool_panel_visible = not self.tool_panel_visible
-        if self.tool_panel_visible:
-            self.tool_panel.grid()
-            tool_button.config(text="关闭列表")
-        else:
-            self.tool_panel.grid_remove()
-            tool_button.config(text="工具列表")
-
         tool_list_button = self.buttons.get("工具列表")
+
         if tool_list_button:
+
+            self.tool_panel_visible = not self.tool_panel_visible
+            if self.tool_panel_visible:
+                self.tool_panel.grid()
+                tool_list_button.config(text="关闭列表")
+            else:
+                self.tool_panel.grid_remove()
+                tool_list_button.config(text="工具列表")
+
             tool_list_button.configure(
                 style=(
                     "Selected.TButton" if self.tool_panel_visible else "Custom.TButton"
@@ -837,7 +845,10 @@ def download_file(
     if headers:
         request_headers.update(headers)
     last_error = None
-    for attempt in range(1, retries + 1):
+    attempt = 0
+    resume_reset = False
+    while attempt < retries:
+        attempt += 1
         try:
             offset = temp_path.stat().st_size if temp_path.exists() else 0
             current_headers = request_headers.copy()
@@ -846,6 +857,12 @@ def download_file(
             with requests.get(
                 url, headers=current_headers, stream=True, timeout=timeout
             ) as response:
+                if offset and response.status_code == 416 and not resume_reset:
+                    temp_path.unlink(missing_ok=True)
+                    resume_reset = True
+                    attempt -= 1
+                    print("断点续传已失效，已清理临时文件并从头重试。")
+                    continue
                 if offset and response.status_code == 206:
                     content_range = response.headers.get("Content-Range", "")
                     if not content_range.startswith(f"bytes {offset}-"):
@@ -1019,11 +1036,6 @@ def request_with_proxy(func, *args, **kwargs):
 
     for index, proxy in enumerate(GITHUB_PROXYS, 1):
         try:
-            """launcher.add_log(
-                f"正在尝试代理 [{index}/{len(GITHUB_PROXYS)}]: {proxy}",
-                "INFO",
-            )"""
-
             result = func(proxy, *args, **kwargs)
 
             if result is None or result is False:
@@ -1033,10 +1045,14 @@ def request_with_proxy(func, *args, **kwargs):
 
         except Exception as e:
             errors.append(f"[{index}] {proxy}: {e}")
-
+            timed_out = isinstance(e, (requests.Timeout, TimeoutError))
+            retrying = index < len(GITHUB_PROXYS)
+            status = "请求超时" if timed_out else "请求失败"
+            next_action = "正在尝试其他代理" if retrying else "已无可用代理"
             launcher.add_log(
-                f"代理 [{index}/{len(GITHUB_PROXYS)}] 请求失败: {e}",
-                "WARNING",
+                f"代理{status}（{index}/{len(GITHUB_PROXYS)}）：{e}；{next_action}。",
+                level="WARNING" if retrying else "ERROR",
+                module="代理",
             )
 
     raise RuntimeError("所有 GitHub 代理均请求失败：\n" + "\n".join(errors))
@@ -1117,8 +1133,7 @@ def zipfile_install(zip_file, mods_dir):
                     mod_dirs.add(mod_dir)
 
             if not mod_dirs:
-                print(f"没有找到可解压内容: {zip_file}")
-                return False, None
+                return False, "压缩包中没有找到 DLL 或 MODCOMPONENT 文件。"
 
             os.makedirs(mods_dir, exist_ok=True)
 
@@ -1158,8 +1173,65 @@ def zipfile_install(zip_file, mods_dir):
                         extracted_files.append(relative_path)
         return True, [os.path.basename(file) for file in extracted_files]
     except Exception as e:
-        print(f"解压失败：{e}")
-        return False, None
+        return False, f"{type(e).__name__}: {e}"
+
+
+def check_update():
+    VERSION_URL = (
+        "https://raw.githubusercontent.com/Mnaisuka/TLDModInstaller/main/version"
+    )
+
+    try:
+        # 解析版本号
+        def parse(version):
+            match = re.fullmatch(
+                r"R(\d{4})-(\d{2})-(\d{2})-(Alpha|Beta|Stable)", version, re.IGNORECASE
+            )
+            if not match:
+                raise ValueError(f"版本号格式错误：{version}")
+
+            year, month, day, channel = match.groups()
+
+            return (
+                date(int(year), int(month), int(day)),
+                {"alpha": 0, "beta": 1, "stable": 2}[channel.lower()],
+            )
+
+        # 定义请求函数
+        def fetch_version(proxy, url, timeout=10):
+            proxy_url = proxy.rstrip("/") + "/" + url
+
+            response = requests.get(proxy_url, timeout=timeout)
+            response.raise_for_status()
+
+            return response.json()
+
+        # 通过代理获取最新版本信息
+        data = request_with_proxy(fetch_version, VERSION_URL, timeout=10)
+
+        latest_version = data["version"]
+
+        # 比较版本
+        if parse(latest_version) <= parse(CURRENT_VERSION):
+            print(f"版本检查通过: {CURRENT_VERSION} ~ {latest_version}")
+            return False
+
+        # 提示更新
+        def show_update_prompt():
+            if messagebox.askyesno(
+                f"发现新版本：{latest_version}",
+                f"更新内容：\n{data.get('update_log', '')}\n\n" "是否前往下载页面？",
+                parent=launcher.root,
+            ):
+                webbrowser.open(data["download_url"])
+
+        launcher.post_ui(show_update_prompt)
+
+        return True
+
+    except Exception as e:
+        print("更新检查失败：", e)
+        return False
 
 
 # ======================================================
@@ -1173,46 +1245,87 @@ def open_folder():
     if path and os.path.isdir(path):
         try:
             os.startfile(path)
-            launcher.add_log(f"已打开游戏目录: {path}", "SUCCESS")
+            launcher.add_log(
+                f"已打开游戏目录：{path}",
+                level="SUCCESS",
+                module="路径",
+            )
         except OSError as e:
-            launcher.add_log(f"打开目录失败：{e}", "ERROR")
+            launcher.add_log(
+                f"打开游戏目录失败：{e}",
+                level="ERROR",
+                module="路径",
+            )
     else:
-        launcher.add_log("游戏路径无效！", "WARNING")
+        launcher.add_log(
+            "游戏目录无效，无法打开。",
+            level="WARNING",
+            module="路径",
+        )
 
 
 def check_errors():
     log_path = Path(game_path) / "MelonLoader" / "Latest.log" if game_path else None
-    if log_path and log_path.is_file():
+    if not log_path or not log_path.is_file():
+        launcher.add_log(
+            f"未找到游戏日志文件：{game_path}/MelonLoader/Latest.log",
+            level="ERROR",
+            module="诊断",
+        )
+        return
+
+    prompt = "# 角色\n你是一名专业的 MelonLoader 游戏 Mod 故障分析助手。\n\n你的任务是帮助普通玩家分析 MelonLoader 日志，找出游戏中可能存在的问题，并用简单、通俗、容易理解的中文解释。\n\n注意：用户可能完全不懂电脑、代码、DLL、Unity 或 Mod，因此你的所有分析都必须让电脑小白也能看懂。\n\n# 分析任务\n\n当我发送 MelonLoader 日志时，请自动完成以下工作：\n\n1. 检查游戏和 MelonLoader 是否正常启动。\n2. 检查有哪些 Mod 没有正常工作。\n3. 找出日志中的报错和警告。\n4. 判断哪些问题可能影响游戏正常运行。\n5. 判断是否存在 Mod 之间的冲突。\n6. 找出最可能导致游戏异常的 Mod。\n7. 给出简单、安全、容易操作的解决方法。\n\n# 分析要求\n\n1. 不要只罗列报错，要告诉我这些报错意味着什么。\n2. 不要使用太多专业术语，如果必须使用，请立即用简单的话解释。\n3. 不要把所有警告都当成严重问题。\n4. 不要因为某个 Mod 出现报错，就直接认定它导致了游戏崩溃。\n5. 要结合整个日志的前后内容进行分析。\n6. 如果一个错误可能引发多个其他错误，要尽量找出最初的问题。\n7. 如果某个 Mod 正常加载，要说明它是否还有后续运行异常，不能只看加载记录。\n8. 如果没有发现明显问题，也要明确告诉我。\n9. 不确定的问题必须明确说明，不要编造结论。\n10. 不要建议用户随意删除文件、修改游戏文件或重装游戏。\n\n# 报告输出格式\n\n## 一、游戏运行情况\n\n用简单的话告诉我：\n- 游戏是否正常启动。\n- MelonLoader 是否正常工作。\n- 一共有多少个 Mod。\n- 有没有发现明显问题。\n\n## 二、发现的问题\n\n按照严重程度排序。\n\n每个问题都使用以下格式：\n\n**问题名称：**\n用简单的话描述发生了什么。\n\n**涉及的 Mod：**\n告诉我哪个 Mod 可能有问题。\n\n**会造成什么影响：**\n告诉我这个问题可能让游戏出现什么现象，例如功能失效、物品无法生成、游戏卡顿或闪退。\n\n**为什么会出现：**\n用电脑小白能理解的话解释原因。\n\n**严重程度：**\n分为严重、中等、轻微。\n\n## 三、哪些 Mod 可能有问题？\n\n列出所有值得注意的 Mod，并分类：\n\n- 确认存在问题的 Mod。\n- 怀疑存在问题的 Mod。\n- 暂时没有发现问题的 Mod。\n\n不要把正常加载的 Mod 直接判定为完全没有问题。\n\n## 四、解决方法\n\n请按照优先级给出解决方案。\n\n每一步都必须告诉我：\n1. 应该打开哪个文件夹或找到哪个 Mod。\n2. 应该进行什么操作。\n3. 操作后应该观察什么现象。\n4. 如果问题仍然存在，下一步应该怎么办。\n\n优先使用最简单、最安全、最容易恢复的方法。\n\n如果建议禁用某个 Mod，请优先建议将其暂时移出 Mods 文件夹进行测试，而不是直接删除。\n\n## 五、最终总结\n\n最后用最简单的话告诉我：\n\n- 游戏目前最大的问题是什么？\n- 最可能是哪个 Mod 导致的？\n- 我应该先做什么？\n- 哪些问题可以暂时不用管？\n\n# 特别要求\n\n请始终站在普通游戏玩家的角度分析。\n\n不要输出大量代码。\n不要长篇解释程序运行原理。\n不要堆砌英文专业术语。\n不要使用让普通玩家看不懂的技术语言。\n\n如果日志不足以判断问题，请直接告诉我还需要提供什么文件或信息。\n\n最终目标：让一个完全不懂电脑的人，看完报告就知道游戏出了什么问题，以及应该如何一步一步解决。"
+
+    def worker():
         try:
             log = compress_log(str(log_path))
         except OSError as exc:
-            launcher.add_log(f"读取日志失败：{exc}", "ERROR")
+            launcher.post_ui(
+                launcher.add_log,
+                f"读取游戏日志失败：{exc}",
+                level="ERROR",
+                module="诊断",
+            )
             return
-        prompt = "# 角色\n你是一名专业的 MelonLoader 游戏 Mod 故障分析助手。\n\n你的任务是帮助普通玩家分析 MelonLoader 日志，找出游戏中可能存在的问题，并用简单、通俗、容易理解的中文解释。\n\n注意：用户可能完全不懂电脑、代码、DLL、Unity 或 Mod，因此你的所有分析都必须让电脑小白也能看懂。\n\n# 分析任务\n\n当我发送 MelonLoader 日志时，请自动完成以下工作：\n\n1. 检查游戏和 MelonLoader 是否正常启动。\n2. 检查有哪些 Mod 没有正常工作。\n3. 找出日志中的报错和警告。\n4. 判断哪些问题可能影响游戏正常运行。\n5. 判断是否存在 Mod 之间的冲突。\n6. 找出最可能导致游戏异常的 Mod。\n7. 给出简单、安全、容易操作的解决方法。\n\n# 分析要求\n\n1. 不要只罗列报错，要告诉我这些报错意味着什么。\n2. 不要使用太多专业术语，如果必须使用，请立即用简单的话解释。\n3. 不要把所有警告都当成严重问题。\n4. 不要因为某个 Mod 出现报错，就直接认定它导致了游戏崩溃。\n5. 要结合整个日志的前后内容进行分析。\n6. 如果一个错误可能引发多个其他错误，要尽量找出最初的问题。\n7. 如果某个 Mod 正常加载，要说明它是否还有后续运行异常，不能只看加载记录。\n8. 如果没有发现明显问题，也要明确告诉我。\n9. 不确定的问题必须明确说明，不要编造结论。\n10. 不要建议用户随意删除文件、修改游戏文件或重装游戏。\n\n# 报告输出格式\n\n## 一、游戏运行情况\n\n用简单的话告诉我：\n- 游戏是否正常启动。\n- MelonLoader 是否正常工作。\n- 一共有多少个 Mod。\n- 有没有发现明显问题。\n\n## 二、发现的问题\n\n按照严重程度排序。\n\n每个问题都使用以下格式：\n\n**问题名称：**\n用简单的话描述发生了什么。\n\n**涉及的 Mod：**\n告诉我哪个 Mod 可能有问题。\n\n**会造成什么影响：**\n告诉我这个问题可能让游戏出现什么现象，例如功能失效、物品无法生成、游戏卡顿或闪退。\n\n**为什么会出现：**\n用电脑小白能理解的话解释原因。\n\n**严重程度：**\n分为严重、中等、轻微。\n\n## 三、哪些 Mod 可能有问题？\n\n列出所有值得注意的 Mod，并分类：\n\n- 确认存在问题的 Mod。\n- 怀疑存在问题的 Mod。\n- 暂时没有发现问题的 Mod。\n\n不要把正常加载的 Mod 直接判定为完全没有问题。\n\n## 四、解决方法\n\n请按照优先级给出解决方案。\n\n每一步都必须告诉我：\n1. 应该打开哪个文件夹或找到哪个 Mod。\n2. 应该进行什么操作。\n3. 操作后应该观察什么现象。\n4. 如果问题仍然存在，下一步应该怎么办。\n\n优先使用最简单、最安全、最容易恢复的方法。\n\n如果建议禁用某个 Mod，请优先建议将其暂时移出 Mods 文件夹进行测试，而不是直接删除。\n\n## 五、最终总结\n\n最后用最简单的话告诉我：\n\n- 游戏目前最大的问题是什么？\n- 最可能是哪个 Mod 导致的？\n- 我应该先做什么？\n- 哪些问题可以暂时不用管？\n\n# 特别要求\n\n请始终站在普通游戏玩家的角度分析。\n\n不要输出大量代码。\n不要长篇解释程序运行原理。\n不要堆砌英文专业术语。\n不要使用让普通玩家看不懂的技术语言。\n\n如果日志不足以判断问题，请直接告诉我还需要提供什么文件或信息。\n\n最终目标：让一个完全不懂电脑的人，看完报告就知道游戏出了什么问题，以及应该如何一步一步解决。"
+
         formatted = f"{prompt}\n\n日志文件:{log}"
-        launcher.root.clipboard_clear()
-        launcher.root.clipboard_append(formatted)
-        launcher.root.update()
+
+        def finish():
+            launcher.root.clipboard_clear()
+            launcher.root.clipboard_append(formatted)
+            launcher.root.update()
+            launcher.add_log(
+                "诊断日志已复制到剪贴板，可粘贴给 AI 进行分析。",
+                level="SUCCESS",
+                module="诊断",
+            )
+            if messagebox.askyesno("提示", "已复制日志文本，是否打开DeepSeek"):
+                webbrowser.open("https://chat.deepseek.com/", new=0, autoraise=True)
+
+        launcher.post_ui(finish)
+
+    try:
+        threading.Thread(target=worker, name="LogDiagnostics", daemon=True).start()
+    except RuntimeError as exc:
         launcher.add_log(
-            f"已复制日志文本到剪贴板，请直接粘贴给 AI 进行分析 - 推荐: DeepSeek",
-            "SUCCESS",
-        )
-        if messagebox.askyesno("提示", "已复制日志文本，是否打开DeepSeek"):
-            webbrowser.open("https://chat.deepseek.com/", new=0, autoraise=True)
-    else:
-        launcher.add_log(
-            f"读取日志文件失败: {game_path}/MelonLoader/Latest.log", "ERROR"
+            f"无法启动日志诊断任务：{exc}",
+            level="ERROR",
+            module="诊断",
         )
 
 
-def offline_install_mods():
+def offline_install_mods(target_game_path):
     """从程序目录下的 offline_bags 覆盖安装模组。"""
-    launcher.add_log("开始离线安装...", "INFO")
+    launcher.add_log("正在从本地目录安装模组。", level="INFO", module="安装")
     src_dir = APP_DIR / "offline_bags"
-    dst_dir = Path(game_path) / "Mods"
+    dst_dir = Path(target_game_path) / "Mods"
 
     if not src_dir.is_dir():
-        launcher.add_log(f"离线模组目录不存在：{src_dir}", "ERROR")
+        launcher.add_log(
+            f"离线模组目录不存在：{src_dir}",
+            level="ERROR",
+            module="安装",
+        )
         return
 
     try:
@@ -1224,39 +1337,88 @@ def offline_install_mods():
                 shutil.copytree(src_path, dst_path, dirs_exist_ok=True)
             else:
                 shutil.copy2(src_path, dst_path)
-        launcher.add_log("离线安装已完成，请启动游戏检查模组安装情况。", "SUCCESS")
+        launcher.add_log(
+            "离线模组安装成功，请启动游戏确认模组状态。",
+            level="SUCCESS",
+            module="安装",
+        )
     except Exception as e:
-        launcher.add_log(f"离线安装失败：{e}", "ERROR")
+        launcher.add_log(f"离线模组安装失败：{e}", level="ERROR", module="安装")
+
+
+def start_offline_install():
+    """在后台执行离线安装，完成后恢复安装按钮状态。"""
+    target_game_path = game_path
+    install_mods._running = True
+    install_button.config(state="disabled")
+
+    def worker():
+        try:
+            offline_install_mods(target_game_path)
+        finally:
+
+            def finish():
+                install_mods._running = False
+                valid_game = bool(game_path and (Path(game_path) / "tld.exe").is_file())
+                can_install = (
+                    valid_game
+                    and loader_ready
+                    and (allow_installation or (APP_DIR / "offline_bags").is_dir())
+                )
+                install_button.config(state="normal" if can_install else "disabled")
+
+            launcher.post_ui(finish)
+
+    try:
+        threading.Thread(target=worker, name="OfflineModInstaller", daemon=True).start()
+    except RuntimeError as exc:
+        install_mods._running = False
+        install_button.config(state="normal")
+        launcher.add_log(
+            f"无法启动离线安装任务：{exc}",
+            level="ERROR",
+            module="安装",
+        )
 
 
 def install_mods():
     """验证安装前置条件，再选择在线或离线安装。"""
     if getattr(install_mods, "_running", False):
-        launcher.add_log("模组安装正在进行，请勿重复点击。", "WARNING")
+        launcher.add_log(
+            "模组安装任务正在进行，请勿重复启动。",
+            level="WARNING",
+            module="安装",
+        )
         return
 
     # 在线、离线安装都必须先验证游戏目录。
     if not game_path or not (Path(game_path) / "tld.exe").is_file():
-        launcher.add_log("游戏目录无效，已取消安装。", "ERROR")
+        launcher.add_log("游戏目录无效，已取消模组安装。", level="ERROR", module="路径")
         return
 
     # MelonLoader 未确认安装成功时，不允许安装任何 Mod。
     if not loader_ready:
-        launcher.add_log("MelonLoader 尚未成功安装，已取消模组安装。", "ERROR")
+        launcher.add_log(
+            "MelonLoader 尚未安装，已取消模组安装。",
+            level="ERROR",
+            module="加载器",
+        )
         return
 
     offline_dir = APP_DIR / "offline_bags"
     if not allow_installation:
         if offline_dir.is_dir():
             launcher.add_log(
-                "Predetermined.json 不存在或不可用，自动使用 offline_bags 离线安装。",
-                "WARNING",
+                "在线模组清单不可用，正在使用本地模组文件安装。",
+                level="WARNING",
+                module="安装",
             )
-            offline_install_mods()
+            start_offline_install()
         else:
             launcher.add_log(
-                "Predetermined.json 不可用，且 offline_bags 文件夹不存在，无法安装。",
-                "ERROR",
+                "在线模组清单不可用，且未找到本地模组文件，无法安装。",
+                level="ERROR",
+                module="安装",
             )
         return
 
@@ -1268,32 +1430,143 @@ def install_mods():
             "否：离线安装（可能过时）",
         )
         if not select:
-            offline_install_mods()
+            start_offline_install()
             return
 
     if not allow_installation:
         launcher.add_log(
-            "在线安装列表不可用，请检查 Predetermined.json；也可以使用离线安装。",
-            "ERROR",
+            "在线模组清单不可用，请检查配置文件或使用本地模组文件安装。",
+            level="ERROR",
+            module="安装",
         )
         return
 
+    start_online_mod_install(predetermined)
+
+
+def start_online_mod_install(mod_list):
     install_mods._running = True
     install_button.config(state="disabled")
     try:
         threading.Thread(
-            target=install_mods_worker, name="ModInstaller", daemon=True
+            target=install_mods_worker,
+            args=(mod_list,),
+            name="ModInstaller",
+            daemon=True,
         ).start()
     except RuntimeError as exc:
         install_mods._running = False
         install_button.config(state="normal")
-        launcher.add_log(f"无法启动安装线程：{exc}", "ERROR")
+        launcher.add_log(
+            f"无法启动模组安装任务：{exc}",
+            level="ERROR",
+            module="安装",
+        )
 
 
-def install_mods_worker():
+def custom_install_mods():
+    if getattr(install_mods, "_running", False):
+        launcher.add_log(
+            "模组安装任务正在进行，请勿重复启动。",
+            level="WARNING",
+            module="安装",
+        )
+        return
+
+    if not game_path or not (Path(game_path) / "tld.exe").is_file():
+        messagebox.showerror("无法安装", "游戏目录无效，请先选择有效的游戏目录。")
+        return
+    if not loader_ready:
+        messagebox.showerror("无法安装", "MelonLoader 尚未安装，无法安装模组。")
+        return
+
+    """ 隐藏工具栏 """
+    launcher.toggle_tool_panel()
+
+    dialog = tk.Toplevel(launcher.root)
+    dialog.title("自定义安装")
+    dialog.geometry("600x440")
+    dialog.minsize(480, 320)
+    dialog.grid_columnconfigure(0, weight=1)
+    dialog.grid_rowconfigure(1, weight=1)
+
+    tk.Label(
+        dialog,
+        text=("请粘贴模组清单文本"),
+        justify="left",
+        anchor="w",
+        padx=12,
+        pady=10,
+    ).grid(row=0, column=0, sticky="ew")
+
+    input_frame = tk.Frame(dialog)
+    input_frame.grid(row=1, column=0, sticky="nsew", padx=12)
+    input_frame.grid_columnconfigure(0, weight=1)
+    input_frame.grid_rowconfigure(0, weight=1)
+
+    input_text = tk.Text(input_frame, wrap="char", undo=True)
+    scrollbar = ttk.Scrollbar(input_frame, orient="vertical", command=input_text.yview)
+    input_text.configure(yscrollcommand=scrollbar.set)
+    input_text.grid(row=0, column=0, sticky="nsew")
+    scrollbar.grid(row=0, column=1, sticky="ns")
+
+    def submit_custom_mod_list():
+        try:
+            mod_list = json.loads(input_text.get("1.0", "end-1c"))
+            if not isinstance(mod_list, dict) or not mod_list:
+                raise ValueError("清单必须是包含至少一个模组的 JSON 对象。")
+            for mod_name, mod_data in mod_list.items():
+                if not isinstance(mod_name, str) or not mod_name.strip():
+                    raise ValueError("每个模组都必须有非空名称。")
+                if not isinstance(mod_data, dict):
+                    raise ValueError(f"模组“{mod_name}”的内容必须是 JSON 对象。")
+                args = mod_data.get("Args")
+                if (
+                    not isinstance(args, list)
+                    or len(args) not in (2, 3)
+                    or not all(
+                        isinstance(value, str) and value.strip() for value in args[:2]
+                    )
+                    or (
+                        len(args) == 3
+                        and args[2] is not None
+                        and not isinstance(args[2], str)
+                    )
+                ):
+                    raise ValueError(
+                        f"模组“{mod_name}”的 Args 必须为 "
+                        "[owner, repo] 或 [owner, repo, tag]。"
+                    )
+        except (json.JSONDecodeError, ValueError) as exc:
+            messagebox.showerror("清单格式错误", str(exc), parent=dialog)
+            return
+
+        dialog.destroy()
+        launcher.add_log(
+            f"开始安装自定义模组清单，共 {len(mod_list)} 个模组。",
+            level="INFO",
+            module="安装",
+        )
+        start_online_mod_install(mod_list)
+
+    button_frame = tk.Frame(dialog)
+    button_frame.grid(row=2, column=0, sticky="e", padx=12, pady=12)
+    ttk.Button(button_frame, text="取消", command=dialog.destroy).pack(
+        side="right", padx=(8, 0)
+    )
+    ttk.Button(button_frame, text="开始安装", command=submit_custom_mod_list).pack(
+        side="right"
+    )
+
+    dialog.grab_set()
+    input_text.focus_set()
+
+
+def install_mods_worker(mod_list=None):
     game_dir = Path(game_path)
     mods_dir = game_dir / "Mods"
     download_dir = APP_DIR / "Downloads"
+    mods_to_install = predetermined if mod_list is None else mod_list
 
     failed_mods = []
     completed_mods = []
@@ -1301,16 +1574,17 @@ def install_mods_worker():
     skipped_files = []
 
     try:
-        launcher.add_log("即将检查模组的最新版本...", "INFO")
+        launcher.add_log("正在检查模组的最新版本。", level="INFO", module="模组")
 
         # 确保目录存在
         download_dir.mkdir(parents=True, exist_ok=True)
         mods_dir.mkdir(parents=True, exist_ok=True)
 
-        for index, (model_name, model_data) in enumerate(predetermined.items(), 1):
+        for index, (model_name, model_data) in enumerate(mods_to_install.items(), 1):
             launcher.add_log(
-                f"[{index}] - 模组名称: {model_name}",
-                "INFO",
+                f"正在处理模组（{index}/{len(mods_to_install)}）：{model_name}",
+                level="INFO",
+                module="模组",
             )
 
             # 每个模组单独统计状态
@@ -1328,16 +1602,17 @@ def install_mods_worker():
 
                 if not model_info:
                     launcher.add_log(
-                        f"[{index}] - 未找到可下载的模组文件",
-                        "WARNING",
+                        f"未找到可下载文件，已跳过模组：{model_name}",
+                        level="WARNING",
+                        module="下载",
                     )
                     failed_mods.append(model_name)
                     continue
 
                 launcher.add_log(
-                    f"[{index}] - 文件列表: "
-                    f"{[file['file_name'] for file in model_info]}",
-                    "INFO",
+                    f"已获取模组文件列表：{', '.join(file['file_name'] for file in model_info)}",
+                    level="DEBUG",
+                    module="下载",
                 )
 
                 for file in model_info:
@@ -1345,12 +1620,14 @@ def install_mods_worker():
                     file_size = format_file_size(file["file_size"])
 
                     launcher.add_log(
-                        f"[{index}] - 正在下载: {file_name} / {file_size}",
-                        "INFO",
+                        f"正在下载模组 {model_name}：{file_name}（{file_size}）",
+                        level="INFO",
+                        module="下载",
                     )
 
                     download_path = download_dir / file_name
                     suffix = file["file_suffix"].lower()
+                    download_succeeded = False
 
                     try:
                         # 下载文件
@@ -1369,14 +1646,21 @@ def install_mods_worker():
 
                         if response is None or response is False:
                             raise RuntimeError("下载函数未返回有效结果")
+                        download_succeeded = True
+                        launcher.add_log(
+                            f"模组 {model_name} 下载成功：{file_name}",
+                            level="INFO",
+                            module="下载",
+                        )
 
                         # 自动安装支持的文件格式
                         if suffix in (".dll", ".modcomponent", ".json", ".txt", ".zip"):
                             # zipfile_install
                             if suffix == ".zip":
                                 launcher.add_log(
-                                    f"[{index}] - 压缩包: " f"{file_name}",
-                                    "INFO",
+                                    f"正在解压模组文件：{file_name}",
+                                    level="INFO",
+                                    module="解压",
                                 )
                                 success, zip_files = zipfile_install(
                                     str(download_path),
@@ -1384,17 +1668,26 @@ def install_mods_worker():
                                 )
 
                                 if success is True:
+                                    launcher.add_log(
+                                        f"模组压缩包解压成功：{file_name}",
+                                        level="SUCCESS",
+                                        module="解压",
+                                    )
                                     for zip_file in zip_files:
                                         launcher.add_log(
-                                            f"[{index}] - 解压文件: {zip_file}",
-                                            "INFO",
+                                            f"已解压文件：{zip_file}",
+                                            level="DEBUG",
+                                            module="解压",
                                         )
                                     launcher.add_log(
-                                        f"[{index}] - 安装完成: " f"{file_name}",
-                                        "SUCCESS",
+                                        f"模组文件安装成功：{file_name}",
+                                        level="SUCCESS",
+                                        module="安装",
                                     )
                                 else:
-                                    raise RuntimeError(f"自动安装失败: {file_name}")
+                                    raise RuntimeError(
+                                        f"压缩包安装失败：{file_name}（{zip_files}）"
+                                    )
 
                             else:
                                 result = move_file(
@@ -1404,28 +1697,38 @@ def install_mods_worker():
 
                                 if result is True:
                                     launcher.add_log(
-                                        f"[{index}] - 安装完成: " f"{file_name}",
-                                        "SUCCESS",
+                                        f"模组文件安装成功：{file_name}",
+                                        level="SUCCESS",
+                                        module="安装",
                                     )
                                 else:
-                                    raise RuntimeError(f"文件移动失败: {result}")
+                                    raise RuntimeError(f"文件移动失败：{result}")
                         else:
                             # 不支持自动安装的文件
                             skipped_files.append(str(download_path))
                             mod_has_manual_files = True
 
                             launcher.add_log(
-                                f"[{index}] - 不支持自动安装: "
-                                f"{file_name}，请手动安装",
-                                "WARNING",
+                                f"文件格式不支持自动安装，请手动安装：{file_name}",
+                                level="WARNING",
+                                module="安装",
                             )
 
                     except Exception as e:
                         mod_failed = True
-
+                        if not download_succeeded:
+                            message = f"模组文件下载失败：{file_name}（{e}）"
+                            module = "下载"
+                        elif suffix == ".zip":
+                            message = f"模组压缩包解压或安装失败：{file_name}（{e}）"
+                            module = "解压"
+                        else:
+                            message = f"模组文件安装失败：{file_name}（{e}）"
+                            module = "安装"
                         launcher.add_log(
-                            f"[{index}] - 文件处理失败: " f"{file_name} / {e}",
-                            "ERROR",
+                            message,
+                            level="ERROR",
+                            module=module,
                         )
 
                 # 统计模组状态：完整成功、部分完成、失败
@@ -1440,78 +1743,95 @@ def install_mods_worker():
                 failed_mods.append(model_name)
 
                 launcher.add_log(
-                    f"[{index}] - 模组处理失败: {e}",
-                    "ERROR",
+                    f"模组处理失败：{model_name}（{e}）",
+                    level="ERROR",
+                    module="模组",
                 )
 
         # 打开需要手动安装的文件
         if skipped_files:
             launcher.add_log(
-                f"共有 {len(skipped_files)} 个文件需要手动安装",
-                "WARNING",
-            )
-            messagebox.showinfo(
-                "提示",
-                f"共有 {len(skipped_files)} 个文件需要手动安装，即将为你打开文件夹",
+                f"有 {len(skipped_files)} 个文件需要手动安装。",
+                level="WARNING",
+                module="安装",
             )
 
-            try:
-                os.startfile(str(download_dir))
-            except Exception as e:
-                launcher.add_log(
-                    f"无法打开 Downloads 文件夹: {e}",
-                    "WARNING",
+            def show_manual_install_files():
+                messagebox.showinfo(
+                    "提示",
+                    f"共有 {len(skipped_files)} 个文件需要手动安装，即将为你打开文件夹",
                 )
 
-            try:
-                subprocess.Popen(["explorer", "/select,", skipped_files[0]])
-            except Exception as e:
-                launcher.add_log(
-                    f"无法定位待安装文件: {e}",
-                    "WARNING",
-                )
+                try:
+                    os.startfile(str(download_dir))
+                except Exception as e:
+                    launcher.add_log(
+                        f"无法打开下载目录：{e}",
+                        level="WARNING",
+                        module="文件",
+                    )
+
+                try:
+                    subprocess.Popen(["explorer", "/select,", skipped_files[0]])
+                except Exception as e:
+                    launcher.add_log(
+                        f"无法定位待安装文件：{e}",
+                        level="WARNING",
+                        module="文件",
+                    )
+
+            launcher.post_ui(show_manual_install_files)
 
         # 输出最终统计
         launcher.add_log(
-            f"安装统计: 共 {len(predetermined)} 个模组，"
-            f"完整成功 {len(completed_mods)} 个，"
-            f"部分完成 {len(partially_installed_mods)} 个，"
-            f"失败 {len(failed_mods)} 个",
-            "INFO",
+            f"模组安装统计：共 {len(mods_to_install)} 个，完整安装 {len(completed_mods)} 个，"
+            f"部分完成 {len(partially_installed_mods)} 个，失败 {len(failed_mods)} 个。",
+            level="INFO",
+            module="安装",
         )
 
         if failed_mods:
             launcher.add_log(
-                f"安装失败: {failed_mods}",
-                "ERROR",
+                f"以下模组安装失败：{', '.join(failed_mods)}。",
+                level="ERROR",
+                module="安装",
             )
 
             launcher.add_log(
-                "请手动检查失败的模组，否则启动游戏时" "可能因内容缺失而无法正常游玩",
-                "WARNING",
+                "请检查安装失败的模组，否则游戏内容可能不完整。",
+                level="WARNING",
+                module="安装",
             )
 
         if completed_mods:
             launcher.add_log(
-                f"完整安装成功: {completed_mods}",
-                "SUCCESS",
+                f"模组安装成功：{', '.join(completed_mods)}。",
+                level="SUCCESS",
+                module="安装",
             )
 
         if partially_installed_mods:
             launcher.add_log(
-                f"部分完成，仍需手动安装文件: {partially_installed_mods}",
-                "WARNING",
+                f"以下模组部分完成，仍需手动安装文件：{', '.join(partially_installed_mods)}。",
+                level="WARNING",
+                module="安装",
             )
 
         launcher.add_log(
-            "所有操作均已完成...",
-            "SUCCESS",
+            "模组安装任务已完成，请启动游戏确认安装情况。",
+            level=(
+                "SUCCESS"
+                if not failed_mods and not partially_installed_mods
+                else "WARNING"
+            ),
+            module="安装",
         )
 
     except Exception as e:
         launcher.add_log(
-            f"安装任务发生意外错误: {e}",
-            "ERROR",
+            f"模组安装任务失败：{e}",
+            level="ERROR",
+            module="安装",
         )
 
     finally:
@@ -1536,24 +1856,36 @@ def install_localization(): ...
 def install_melonLoader(target_game_path=None):
     """在后台线程下载并安装 MelonLoader，避免阻塞 Tkinter 主线程。"""
     if getattr(install_melonLoader, "_running", False):
-        launcher.add_log("MelonLoader 安装任务正在进行，请稍候。", "WARNING")
+        launcher.add_log(
+            "MelonLoader 安装任务正在进行，请勿重复启动。",
+            level="WARNING",
+            module="加载器",
+        )
         return
 
     target_game_path = target_game_path or game_path
     if not target_game_path or not (Path(target_game_path) / "tld.exe").is_file():
-        launcher.add_log("游戏目录无效，无法安装 MelonLoader。", "ERROR")
+        launcher.add_log(
+            "游戏目录无效，无法安装 MelonLoader。",
+            level="ERROR",
+            module="路径",
+        )
         return
 
     install_melonLoader._running = True
     install_button.config(state="disabled")
-    launcher.add_log("正在后台安装 MelonLoader，请稍候...", "INFO")
+    launcher.add_log("正在后台安装 MelonLoader。", level="INFO", module="加载器")
 
     def worker():
         success = False
         try:
             success = _install_melonloader_worker(target_game_path)
         except Exception as exc:
-            launcher.add_log(f"MelonLoader 安装失败：{exc}", "ERROR")
+            launcher.add_log(
+                f"MelonLoader 安装失败：{exc}",
+                level="ERROR",
+                module="加载器",
+            )
         finally:
 
             def finish():
@@ -1565,7 +1897,21 @@ def install_melonLoader(target_game_path=None):
                     globals()["loader_ready"] = success
                     if success:
                         launcher.add_log(
-                            "MelonLoader 状态检查通过，可以安装 Mod。", "SUCCESS"
+                            "MelonLoader 已安装，可以继续安装模组。",
+                            level="SUCCESS",
+                            module="加载器",
+                        )
+                        launcher.add_log(
+                            "启动游戏时，如果没有同步显示黑色控制台窗口，请将游戏目录的 "
+                            "version.dll 改名为 winhttp.dll。",
+                            level="INFO",
+                            module="加载器",
+                        )
+                        messagebox.showinfo(
+                            "MelonLoader 安装完成",
+                            "MelonLoader 已安装完成。\n\n"
+                            "启动游戏时，如果没有同步显示黑色控制台窗口，"
+                            "请将游戏目录的 version.dll 改名为 winhttp.dll。",
                         )
                         load_predetermined_config()
                     else:
@@ -1573,12 +1919,15 @@ def install_melonLoader(target_game_path=None):
                         globals()["allow_installation"] = allow_installation_local
                         install_button.config(state="disabled")
                         launcher.add_log(
-                            "MelonLoader 未安装成功，Mod 安装功能保持禁用。", "ERROR"
+                            "MelonLoader 安装失败，模组安装功能已禁用。",
+                            level="ERROR",
+                            module="加载器",
                         )
                 else:
                     launcher.add_log(
                         "游戏路径已变更，本次 MelonLoader 安装结果未应用到新路径。",
-                        "WARNING",
+                        level="WARNING",
+                        module="路径",
                     )
 
             launcher.post_ui(finish)
@@ -1589,7 +1938,47 @@ def install_melonLoader(target_game_path=None):
         ).start()
     except RuntimeError as exc:
         install_melonLoader._running = False
-        launcher.add_log(f"无法启动 MelonLoader 安装线程：{exc}", "ERROR")
+        launcher.add_log(
+            f"无法启动 MelonLoader 安装任务：{exc}",
+            level="ERROR",
+            module="加载器",
+        )
+
+
+def _extract_zip_safely(zip_path, target_path):
+    target_root = Path(target_path).resolve()
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        entries = []
+        for info in zf.infolist():
+            member_name = info.filename.replace("\\", "/")
+            member_path = PurePosixPath(member_name)
+            if (
+                member_path.is_absolute()
+                or PureWindowsPath(member_name).drive
+                or ".." in member_path.parts
+            ):
+                raise ValueError(f"压缩包包含不安全的路径：{info.filename}")
+            if not member_path.parts:
+                continue
+
+            destination = target_root.joinpath(*member_path.parts).resolve()
+            try:
+                is_inside_target = os.path.commonpath(
+                    (str(target_root), str(destination))
+                ) == str(target_root)
+            except ValueError:
+                is_inside_target = False
+            if not is_inside_target:
+                raise ValueError(f"压缩包路径超出游戏目录：{info.filename}")
+            entries.append((info, destination))
+
+        for info, destination in entries:
+            if info.is_dir():
+                destination.mkdir(parents=True, exist_ok=True)
+                continue
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info) as source, destination.open("wb") as target:
+                shutil.copyfileobj(source, target)
 
 
 def _install_melonloader_worker(target_game_path):
@@ -1612,7 +2001,9 @@ def _install_melonloader_worker(target_game_path):
         raise RuntimeError("Release 中没有找到 MelonLoader.x64.zip")
 
     launcher.add_log(
-        f"MelonLoader 下载信息：{json.dumps(target_file, ensure_ascii=False)}", "INFO"
+        f"已获取 MelonLoader 下载信息：{target_file['file_name']}（{format_file_size(target_file['file_size'])}）",
+        level="DEBUG",
+        module="下载",
     )
 
     def download_with_proxy(proxy, download_url, save_path):
@@ -1631,17 +2022,35 @@ def _install_melonloader_worker(target_game_path):
     if not response or not os.path.isfile(response):
         raise RuntimeError("MelonLoader 下载文件不存在")
 
-    launcher.add_log(f"下载完成：{response}", "INFO")
+    launcher.add_log(
+        "MelonLoader 安装包下载成功。",
+        level="SUCCESS",
+        module="下载",
+    )
 
-    launcher.add_log(f"正在解压到：{target_game_path}", "INFO")
-    with zipfile.ZipFile(response, "r") as zf:
-        # 按用户要求保留原有 extractall 解压方式。
-        zf.extractall(target_game_path)
+    launcher.add_log(
+        f"正在将 MelonLoader 安装包解压到游戏目录：{target_game_path}",
+        level="INFO",
+        module="解压",
+    )
+    try:
+        _extract_zip_safely(response, target_game_path)
+    except (OSError, ValueError, zipfile.BadZipFile) as exc:
+        launcher.add_log(
+            f"MelonLoader 安装包解压失败：{exc}",
+            level="ERROR",
+            module="解压",
+        )
+        raise
 
     if os.path.isdir(os.path.join(target_game_path, "MelonLoader")) and os.path.isfile(
         os.path.join(target_game_path, "version.dll")
     ):
-        launcher.add_log("MelonLoader 已成功安装。", "SUCCESS")
+        launcher.add_log(
+            "MelonLoader 解压并安装成功。",
+            level="SUCCESS",
+            module="加载器",
+        )
         return True
 
     raise RuntimeError("解压后未检测到 MelonLoader 文件夹和 version.dll")
@@ -1697,19 +2106,35 @@ if __name__ == "__main__":
     )
     tool_button = launcher.add_button("工具列表", launcher.toggle_tool_panel)
     install_button = launcher.add_button(
-        "安装模组",
+        "开始安装",
         install_mods,
-        tooltip="在线下载并安装模组；若在线清单不可用，将使用 offline_bags 离线安装",
+        tooltip="安装指定清单里的模组；若清单不可用，将使用 offline_bags 安装",
     )
     install_button.config(state="disabled")
 
     def open_archiving():
+        launcher.toggle_tool_panel()
         path = os.path.expanduser("~/AppData/Local/Hinterland")
-        os.startfile(path)
+        if not os.path.isdir(path):
+            launcher.add_log(
+                f"未找到存档目录：{path}",
+                level="WARNING",
+                module="存档",
+            )
+            return
+        try:
+            os.startfile(path)
+        except OSError as exc:
+            launcher.add_log(
+                f"打开存档目录失败：{exc}",
+                level="ERROR",
+                module="存档",
+            )
 
     launcher.add_tool("打开存档", open_archiving, tooltip="打开游戏存档目录")
 
     def update_i10ns():
+        launcher.toggle_tool_panel()
         threading.Thread(
             target=_update_i10ns_worker, daemon=True, name="i10n-update"
         ).start()
@@ -1724,7 +2149,11 @@ if __name__ == "__main__":
         missing = [file for file in files if not file.is_file()]
         if missing:
             for file in missing:
-                launcher.add_log(f"更新汉化失败，缺少关键文件: {file.name}", "ERROR")
+                launcher.add_log(
+                    f"汉化文件缺失，无法更新：{file.name}",
+                    level="ERROR",
+                    module="汉化",
+                )
             return
 
         try:
@@ -1744,14 +2173,20 @@ if __name__ == "__main__":
             )
 
             if not queue:
-                launcher.add_log("汉化文件无需更新", "INFO")
+                launcher.add_log(
+                    "汉化文件内容完整，无需更新。", level="INFO", module="汉化"
+                )
                 return
 
             # 批量翻译
             results = edge(queue)
 
             if not results or len(results) != len(queue):
-                launcher.add_log("翻译失败，未知错误或返回结果不完整", "ERROR")
+                launcher.add_log(
+                    "翻译请求失败或返回结果不完整，未更新汉化文件。",
+                    level="ERROR",
+                    module="汉化",
+                )
                 return
 
             # 建立翻译映射
@@ -1771,28 +2206,54 @@ if __name__ == "__main__":
                             updated = True
 
                 if updated:
-                    with file.open("w", encoding="utf-8") as f:
-                        json.dump(
-                            file_data,
-                            f,
-                            ensure_ascii=False,
-                            indent=4,
-                        )
+                    temp_path = None
+                    try:
+                        with tempfile.NamedTemporaryFile(
+                            mode="w",
+                            encoding="utf-8",
+                            dir=file.parent,
+                            prefix=f".{file.name}.",
+                            suffix=".tmp",
+                            delete=False,
+                        ) as temp_file:
+                            temp_path = Path(temp_file.name)
+                            json.dump(
+                                file_data,
+                                temp_file,
+                                ensure_ascii=False,
+                                indent=4,
+                            )
+                            temp_file.flush()
+                            os.fsync(temp_file.fileno())
+                        os.replace(temp_path, file)
+                    finally:
+                        if temp_path and temp_path.exists():
+                            temp_path.unlink()
 
-            launcher.add_log(f"汉化更新完成，共翻译 {len(translations)} 个词条", "INFO")
+            launcher.add_log(
+                f"汉化更新成功，共处理 {len(translations)} 个词条。",
+                level="SUCCESS",
+                module="汉化",
+            )
         except Exception as e:
-            launcher.add_log(f"更新汉化失败: {e}", "ERROR")
+            launcher.add_log(f"汉化更新失败：{e}", level="ERROR", module="汉化")
 
     launcher.add_tool(
         "检查汉化",
         update_i10ns,
-        tooltip="检查汉化模组提供的配置文件，未汉化内容将使用EdgeAPI进行机翻",
+        tooltip="检查汉化模组提供的配置文件，未汉化内容将使用EdgeAPI进行机翻.",
     )
 
     launcher.add_tool(
-        "关于作者",
-        lambda: messagebox.showinfo("作者：Mnaisuka", f"当前版本：{version}"),
+        "自定义安装",
+        custom_install_mods,
+        tooltip="粘贴自定义清单并安装",
     )
+
+    """ launcher.add_tool(
+        "关于作者",
+        lambda: messagebox.showinfo("作者：Mnaisuka", f"当前版本：{CURRENT_VERSION}"),
+    ) """
 
     def load_predetermined_config():
         """读取在线模组清单；清单不可用时仍允许已具备前置条件的离线安装."""
@@ -1806,15 +2267,37 @@ if __name__ == "__main__":
             predetermined = loaded
             if predetermined:
                 for i, model_name in enumerate(predetermined, 1):
-                    launcher.add_log(f"{i}.{model_name}", "INFO")
+                    launcher.add_log(
+                        f"已加载在线模组清单项目（{i}/{len(predetermined)}）：{model_name}",
+                        level="DEBUG",
+                        module="配置",
+                    )
                 allow_installation = True
-                launcher.add_log("在线模组列表检查完成。", "SUCCESS")
+                launcher.add_log(
+                    f"在线模组清单加载成功，共 {len(predetermined)} 个模组。",
+                    level="SUCCESS",
+                    module="配置",
+                )
             else:
-                launcher.add_log("Predetermined.json 中没有需要安装的模组。", "WARNING")
+                launcher.add_log(
+                    "在线模组清单为空，没有可安装的模组。",
+                    level="WARNING",
+                    module="配置",
+                )
         except Exception as exc:
             predetermined = {}
-            launcher.add_log("解析 Predetermined.json 失败，在线安装不可用。", "ERROR")
-            launcher.add_log(f"原因：{exc}", "ERROR")
+            if isinstance(exc, FileNotFoundError):
+                launcher.add_log(
+                    f"未检索到清单文件，在线安装将不可用",
+                    level="INFO",
+                    module="提示",
+                )
+            else:
+                launcher.add_log(
+                    f"模组清单加载失败，在线安装将不可用：{exc}",
+                    level="WARNING",
+                    module="配置",
+                )
 
         # 清单有效可在线安装；清单无效时，只要游戏路径和 MelonLoader 正常，仍可离线安装。
         valid_game = bool(game_path and (Path(game_path) / "tld.exe").is_file())
@@ -1824,7 +2307,7 @@ if __name__ == "__main__":
         )
         install_button.config(state="normal" if can_install else "disabled")
 
-    launcher.add_log("尝试获取游戏路径...", "INFO")
+    launcher.add_log("正在检测游戏安装目录。", level="INFO", module="启动")
 
     def check_melonloader_installed(select_path):
         global allow_installation, loader_ready, predetermined, game_path
@@ -1838,17 +2321,22 @@ if __name__ == "__main__":
         if not game_path or not os.path.isfile(os.path.join(game_path, "tld.exe")):
             launcher.add_log(
                 "选择的路径似乎不是游戏根目录，请确认路径是否正确。",
-                "ERROR",
+                level="ERROR",
+                module="路径",
             )
             return
 
-        launcher.add_log(f"游戏路径：{game_path}", "INFO")
+        launcher.add_log(f"已确认游戏目录：{game_path}", level="INFO", module="路径")
         if os.path.isdir(os.path.join(game_path, "MelonLoader")) and (
             os.path.isfile(os.path.join(game_path, "version.dll"))
             or os.path.isfile(os.path.join(game_path, "winhttp.dll"))
         ):
             loader_ready = True
-            launcher.add_log(f"模组加载器：{game_path}\\MelonLoader", "INFO")
+            launcher.add_log(
+                f"已检测到 MelonLoader：{game_path}\\MelonLoader",
+                level="INFO",
+                module="加载器",
+            )
             load_predetermined_config()
         else:
             is_installed = messagebox.askyesno(
@@ -1859,9 +2347,10 @@ if __name__ == "__main__":
             )
             if not is_installed:
                 launcher.add_log(
-                    "未安装 MelonLoader，Mod 安装功能将保持禁用。参考教程：\n"
+                    "未安装 MelonLoader，模组安装功能将保持禁用。参考教程：\n"
                     "https://www.bilibili.com/video/BV1aVpo6gE2j",
-                    "ERROR",
+                    level="WARNING",
+                    module="加载器",
                 )
             else:
                 install_melonLoader(game_path)
@@ -1870,7 +2359,9 @@ if __name__ == "__main__":
     game_path = launcher.load_saved_game_path()
     if game_path:
         launcher.add_log(
-            f"已从 config.json 读取上次使用的游戏目录：{game_path}", "SUCCESS"
+            f"已从配置文件读取上次使用的游戏目录：{game_path}",
+            level="SUCCESS",
+            module="配置",
         )
     else:
         game_path = get_game_path("The Long Dark")
@@ -1879,9 +2370,16 @@ if __name__ == "__main__":
         launcher.set_game_path(game_path)
         check_melonloader_installed(game_path)
     else:
-        launcher.add_log(f"获取游戏路径失败,请手动选择", "ERROR")
+        launcher.add_log(
+            "未能自动检测游戏目录，请手动选择。",
+            level="WARNING",
+            module="路径",
+        )
     launcher.event_select_game_path = check_melonloader_installed
 
-    version = "R2026-12-15-Alpha"
+    # 当前版本号
+    CURRENT_VERSION = "R2026-12-16-Alpha"
+    # 检查更新
+    threading.Thread(target=check_update, daemon=True).start()
     # 启动程序
     launcher.run()  # pyinstaller -F -w --clean main.py
