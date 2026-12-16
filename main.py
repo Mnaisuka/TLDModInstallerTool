@@ -1272,6 +1272,11 @@ def check_errors():
             level="ERROR",
             module="诊断",
         )
+        messagebox.showinfo(
+            "错误",
+            "未找到游戏日志文件，可能是 MelonLoader 没有正常加载，请检查游戏启动时是否同步显示另一个黑色窗口，如果没有请将游戏目录的 version.dll 改名为 winhttp.dll",
+            parent=launcher.root,
+        )
         return
 
     prompt = "# 角色\n你是一名专业的 MelonLoader 游戏 Mod 故障分析助手。\n\n你的任务是帮助普通玩家分析 MelonLoader 日志，找出游戏中可能存在的问题，并用简单、通俗、容易理解的中文解释。\n\n注意：用户可能完全不懂电脑、代码、DLL、Unity 或 Mod，因此你的所有分析都必须让电脑小白也能看懂。\n\n# 分析任务\n\n当我发送 MelonLoader 日志时，请自动完成以下工作：\n\n1. 检查游戏和 MelonLoader 是否正常启动。\n2. 检查有哪些 Mod 没有正常工作。\n3. 找出日志中的报错和警告。\n4. 判断哪些问题可能影响游戏正常运行。\n5. 判断是否存在 Mod 之间的冲突。\n6. 找出最可能导致游戏异常的 Mod。\n7. 给出简单、安全、容易操作的解决方法。\n\n# 分析要求\n\n1. 不要只罗列报错，要告诉我这些报错意味着什么。\n2. 不要使用太多专业术语，如果必须使用，请立即用简单的话解释。\n3. 不要把所有警告都当成严重问题。\n4. 不要因为某个 Mod 出现报错，就直接认定它导致了游戏崩溃。\n5. 要结合整个日志的前后内容进行分析。\n6. 如果一个错误可能引发多个其他错误，要尽量找出最初的问题。\n7. 如果某个 Mod 正常加载，要说明它是否还有后续运行异常，不能只看加载记录。\n8. 如果没有发现明显问题，也要明确告诉我。\n9. 不确定的问题必须明确说明，不要编造结论。\n10. 不要建议用户随意删除文件、修改游戏文件或重装游戏。\n\n# 报告输出格式\n\n## 一、游戏运行情况\n\n用简单的话告诉我：\n- 游戏是否正常启动。\n- MelonLoader 是否正常工作。\n- 一共有多少个 Mod。\n- 有没有发现明显问题。\n\n## 二、发现的问题\n\n按照严重程度排序。\n\n每个问题都使用以下格式：\n\n**问题名称：**\n用简单的话描述发生了什么。\n\n**涉及的 Mod：**\n告诉我哪个 Mod 可能有问题。\n\n**会造成什么影响：**\n告诉我这个问题可能让游戏出现什么现象，例如功能失效、物品无法生成、游戏卡顿或闪退。\n\n**为什么会出现：**\n用电脑小白能理解的话解释原因。\n\n**严重程度：**\n分为严重、中等、轻微。\n\n## 三、哪些 Mod 可能有问题？\n\n列出所有值得注意的 Mod，并分类：\n\n- 确认存在问题的 Mod。\n- 怀疑存在问题的 Mod。\n- 暂时没有发现问题的 Mod。\n\n不要把正常加载的 Mod 直接判定为完全没有问题。\n\n## 四、解决方法\n\n请按照优先级给出解决方案。\n\n每一步都必须告诉我：\n1. 应该打开哪个文件夹或找到哪个 Mod。\n2. 应该进行什么操作。\n3. 操作后应该观察什么现象。\n4. 如果问题仍然存在，下一步应该怎么办。\n\n优先使用最简单、最安全、最容易恢复的方法。\n\n如果建议禁用某个 Mod，请优先建议将其暂时移出 Mods 文件夹进行测试，而不是直接删除。\n\n## 五、最终总结\n\n最后用最简单的话告诉我：\n\n- 游戏目前最大的问题是什么？\n- 最可能是哪个 Mod 导致的？\n- 我应该先做什么？\n- 哪些问题可以暂时不用管？\n\n# 特别要求\n\n请始终站在普通游戏玩家的角度分析。\n\n不要输出大量代码。\n不要长篇解释程序运行原理。\n不要堆砌英文专业术语。\n不要使用让普通玩家看不懂的技术语言。\n\n如果日志不足以判断问题，请直接告诉我还需要提供什么文件或信息。\n\n最终目标：让一个完全不懂电脑的人，看完报告就知道游戏出了什么问题，以及应该如何一步一步解决。"
@@ -1902,16 +1907,16 @@ def install_melonLoader(target_game_path=None):
                             module="加载器",
                         )
                         launcher.add_log(
-                            "启动游戏时，如果没有同步显示黑色控制台窗口，请将游戏目录的 "
-                            "version.dll 改名为 winhttp.dll。",
-                            level="INFO",
-                            module="加载器",
+                            "启动游戏时，如果没有同步显示另一个黑色窗口，请将游戏目录的 "
+                            "version.dll 改名为 winhttp.dll，否则模组可能无法正常加载",
+                            level="WARNING",
+                            module="提示",
                         )
                         messagebox.showinfo(
                             "MelonLoader 安装完成",
                             "MelonLoader 已安装完成。\n\n"
-                            "启动游戏时，如果没有同步显示黑色控制台窗口，"
-                            "请将游戏目录的 version.dll 改名为 winhttp.dll。",
+                            "启动游戏时，如果没有同步显示另一个黑色窗口，请将游戏目录的 "
+                            "version.dll 改名为 winhttp.dll，否则模组可能无法正常加载",
                         )
                         load_predetermined_config()
                     else:
@@ -2334,7 +2339,7 @@ if __name__ == "__main__":
             loader_ready = True
             launcher.add_log(
                 f"已检测到 MelonLoader：{game_path}\\MelonLoader",
-                level="INFO",
+                level="SUCCESS",
                 module="加载器",
             )
             load_predetermined_config()
@@ -2382,4 +2387,4 @@ if __name__ == "__main__":
     # 检查更新
     threading.Thread(target=check_update, daemon=True).start()
     # 启动程序
-    launcher.run()  # pyinstaller -F -w --clean main.py
+    launcher.run()  # pyinstaller -F -w --clean --name TLD模组工具箱V1.0 main.py
