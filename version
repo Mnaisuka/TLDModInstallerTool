@@ -1,7 +1,7 @@
 {
     "version": "R2026-12-17-Alpha",
-    "download_url": "https://www.bilibili.com/video/BV16qmmzuEqW/",
-    "update_log": "1.解决了MelonLoader加载器需特殊网络初始化的问题",
+    "download_url": "",
+    "update_log": "1.在模组下载后会对文件进行检验",
     "game_info": {
         "method": "offline",
         "version": "2.61"
